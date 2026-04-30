@@ -5,7 +5,12 @@ const AppState = {
     processedImageUrl: null,
     downloadUrl: null,
     isProcessing: false,
-    currentView: 'compare'
+    currentView: 'compare',
+    autoRepair: false,
+    debounceTimer: null,
+    debounceDelay: 800,
+    lastParams: {},
+    hasProcessed: false
 };
 
 const elements = {
@@ -28,17 +33,23 @@ const elements = {
     loadingOverlay: document.getElementById('loadingOverlay'),
     loadingText: document.getElementById('loadingText'),
     toast: document.getElementById('toast'),
-    fileName: document.getElementById('fileName')
+    fileName: document.getElementById('fileName'),
+    processedPlaceholder: document.getElementById('processedPlaceholder'),
+    processingOverlay: document.getElementById('processingOverlay'),
+    step1: document.getElementById('step1'),
+    step2: document.getElementById('step2'),
+    step3: document.getElementById('step3'),
+    step4: document.getElementById('step4')
 };
 
 const sliderConfig = {
-    repairIntensity: { defaultValue: 0.5, displayId: 'repairIntensityValue' },
-    sharpness: { defaultValue: 0.5, displayId: 'sharpnessValue' },
-    brightness: { defaultValue: 1.0, displayId: 'brightnessValue' },
-    contrast: { defaultValue: 1.0, displayId: 'contrastValue' },
-    denoise: { defaultValue: 0.3, displayId: 'denoiseValue' },
-    scratchRemoval: { defaultValue: 0, displayId: 'scratchRemovalValue' },
-    watermarkRemoval: { defaultValue: 0, displayId: 'watermarkRemovalValue' }
+    repairIntensity: { defaultValue: 0.5, displayId: 'repairIntensityValue', label: '修复强度' },
+    sharpness: { defaultValue: 0.5, displayId: 'sharpnessValue', label: '清晰度' },
+    brightness: { defaultValue: 1.0, displayId: 'brightnessValue', label: '亮度' },
+    contrast: { defaultValue: 1.0, displayId: 'contrastValue', label: '对比度' },
+    denoise: { defaultValue: 0.3, displayId: 'denoiseValue', label: '降噪程度' },
+    scratchRemoval: { defaultValue: 0, displayId: 'scratchRemovalValue', label: '划痕去除' },
+    watermarkRemoval: { defaultValue: 0, displayId: 'watermarkRemovalValue', label: '水印消除' }
 };
 
 function init() {
@@ -46,6 +57,7 @@ function init() {
     setupSliderListeners();
     setupButtonListeners();
     setupViewToggle();
+    setupImageErrorHandling();
 }
 
 function setupDragAndDrop() {
@@ -117,23 +129,66 @@ async function handleFileSelect(file) {
         AppState.originalImageUrl = result.original_url;
         AppState.processedImageUrl = null;
         AppState.downloadUrl = null;
+        AppState.lastParams = getCurrentParams();
+        AppState.hasProcessed = false;
 
         elements.fileName.textContent = `文件名: ${file.name}`;
         elements.originalImage.src = AppState.originalImageUrl;
-        elements.processedImage.src = '';
-        elements.singleImage.src = AppState.originalImageUrl;
+        
+        resetProcessedState();
 
         elements.downloadSection.style.display = 'none';
         elements.processBtn.disabled = false;
 
         showEditor();
         hideLoading();
-        showToast('图片上传成功！', 'success');
+        showToast('图片上传成功！调整参数后点击"开始修复"', 'success');
 
     } catch (error) {
         hideLoading();
         showToast(error.message || '上传失败，请重试', 'error');
     }
+}
+
+function resetProcessedState() {
+    elements.processedImage.src = '';
+    elements.processedPlaceholder.classList.remove('hidden');
+    elements.processingOverlay.style.display = 'none';
+    
+    resetProcessingSteps();
+}
+
+function resetProcessingSteps() {
+    [elements.step1, elements.step2, elements.step3, elements.step4].forEach(step => {
+        step.classList.remove('active', 'completed');
+    });
+}
+
+function animateProcessingSteps() {
+    resetProcessingSteps();
+    
+    const steps = [elements.step1, elements.step2, elements.step3, elements.step4];
+    let currentStep = 0;
+    
+    const interval = setInterval(() => {
+        if (!AppState.isProcessing) {
+            clearInterval(interval);
+            return;
+        }
+        
+        if (currentStep > 0) {
+            steps[currentStep - 1].classList.remove('active');
+            steps[currentStep - 1].classList.add('completed');
+        }
+        
+        if (currentStep < steps.length) {
+            steps[currentStep].classList.add('active');
+            currentStep++;
+        } else {
+            currentStep = 0;
+            resetProcessingSteps();
+        }
+    }, 800);
 }
 
 function setupSliderListeners() {
@@ -144,14 +199,71 @@ function setupSliderListeners() {
 
         if (slider && display) {
             slider.addEventListener('input', () => {
-                display.textContent = parseFloat(slider.value).toFixed(1);
+                const value = parseFloat(slider.value);
+                display.textContent = value.toFixed(1);
+                display.classList.add('param-changed');
+                setTimeout(() => display.classList.remove('param-changed'), 300);
+                
+                if (AppState.currentFileId && !AppState.isProcessing) {
+                    if (AppState.autoRepair) {
+                        debounceProcess();
+                    }
+                }
+            });
+            
+            slider.addEventListener('change', () => {
+                if (AppState.currentFileId && !AppState.autoRepair) {
+                    const currentParams = getCurrentParams();
+                    if (haveParamsChanged(currentParams, AppState.lastParams)) {
+                        if (AppState.hasProcessed) {
+                            showToast('参数已调整，点击"开始修复"应用新效果', 'info');
+                        }
+                    }
+                }
             });
         }
     });
 }
 
+function getCurrentParams() {
+    const params = {};
+    Object.keys(sliderConfig).forEach(key => {
+        const slider = document.getElementById(key);
+        if (slider) {
+            params[key] = parseFloat(slider.value);
+        }
+    });
+    return params;
+}
+
+function haveParamsChanged(params1, params2) {
+    const keys = Object.keys({...params1, ...params2});
+    for (const key of keys) {
+        if (params1[key] !== params2[key]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function debounceProcess() {
+    if (AppState.debounceTimer) {
+        clearTimeout(AppState.debounceTimer);
+    }
+    
+    AppState.debounceTimer = setTimeout(() => {
+        if (AppState.currentFileId && !AppState.isProcessing) {
+            processImage();
+        }
+    }, AppState.debounceDelay);
+}
+
 function setupButtonListeners() {
-    elements.processBtn.addEventListener('click', processImage);
+    elements.processBtn.addEventListener('click', () => {
+        if (AppState.currentFileId) {
+            processImage();
+        }
+    });
     elements.resetBtn.addEventListener('click', resetParameters);
     elements.uploadNewBtn.addEventListener('click', showUpload);
     elements.downloadBtn.addEventListener('click', downloadImage);
@@ -163,8 +275,15 @@ async function processImage() {
     }
 
     AppState.isProcessing = true;
+    AppState.lastParams = getCurrentParams();
+    AppState.hasProcessed = true;
+    
     elements.processBtn.disabled = true;
-    showLoading('正在修复图片...');
+    elements.processBtn.textContent = '修复中...';
+    
+    elements.processedPlaceholder.classList.add('hidden');
+    elements.processingOverlay.style.display = 'flex';
+    animateProcessingSteps();
 
     try {
         const formData = new FormData();
@@ -196,19 +315,51 @@ async function processImage() {
         elements.singleImage.src = AppState.processedImageUrl;
         elements.downloadSection.style.display = 'flex';
 
-        AppState.currentView = 'compare';
-        updateView();
+        elements.processingOverlay.style.display = 'none';
+        elements.processedPlaceholder.classList.add('hidden');
 
-        hideLoading();
-        showToast('图片修复完成！', 'success');
+        if (AppState.currentView !== 'compare') {
+            AppState.currentView = 'compare';
+            updateView();
+            
+            elements.viewButtons.forEach(btn => {
+                btn.classList.remove('active');
+                if (btn.dataset.view === 'compare') {
+                    btn.classList.add('active');
+                }
+            });
+        }
+
+        showToast('图片修复完成！可拖动滑块对比效果', 'success');
 
     } catch (error) {
-        hideLoading();
+        elements.processingOverlay.style.display = 'none';
+        if (!AppState.processedImageUrl) {
+            elements.processedPlaceholder.classList.remove('hidden');
+        }
         showToast(error.message || '处理失败，请重试', 'error');
     } finally {
         AppState.isProcessing = false;
         elements.processBtn.disabled = false;
+        elements.processBtn.textContent = '开始修复';
+        resetProcessingSteps();
     }
+}
+
+function setupImageErrorHandling() {
+    const images = [
+        elements.originalImage,
+        elements.processedImage,
+        elements.singleImage
+    ];
+    
+    images.forEach(img => {
+        if (img) {
+            img.addEventListener('error', (e) => {
+                console.error('图片加载失败:', e.target.src);
+            });
+        }
+    });
 }
 
 function resetParameters() {
@@ -255,7 +406,7 @@ function updateView() {
                 elements.singleImage.src = AppState.processedImageUrl;
             } else {
                 elements.singleImage.src = AppState.originalImageUrl;
-                showToast('请先修复图片', 'error');
+                showToast('请先点击"开始修复"', 'error');
             }
             break;
     }
@@ -270,11 +421,16 @@ function showUpload() {
     elements.editorSection.style.display = 'none';
     elements.uploadSection.style.display = 'flex';
     elements.fileInput.value = '';
+    
+    if (AppState.debounceTimer) {
+        clearTimeout(AppState.debounceTimer);
+        AppState.debounceTimer = null;
+    }
 }
 
 function downloadImage() {
     if (!AppState.downloadUrl) {
-        showToast('没有可下载的图片', 'error');
+        showToast('没有可下载的图片，请先修复', 'error');
         return;
     }
 
@@ -314,7 +470,7 @@ function showToast(message, type = 'info') {
     
     setTimeout(() => {
         toast.classList.remove('show');
-    }, 3000);
+    }, 4000);
 }
 
 document.addEventListener('DOMContentLoaded', init);
