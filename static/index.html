@@ -182,6 +182,27 @@
                                     <div class="image-label">修复后</div>
                                     <div class="image-container" id="processedContainer">
                                         <img id="processedImage" src="" alt="修复后">
+                                        <div class="placeholder-overlay" id="processedPlaceholder">
+                                            <div class="placeholder-icon">
+                                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                                    <circle cx="12" cy="12" r="10"></circle>
+                                                    <line x1="12" y1="8" x2="12" y2="12"></line>
+                                                    <line x1="12" y1="16" x2="12.01" y2="16"></line>
+                                                </svg>
+                                            </div>
+                                            <p class="placeholder-text">等待修复...</p>
+                                            <p class="placeholder-hint">调整参数后点击"开始修复"</p>
+                                        </div>
+                                        <div class="processing-overlay" id="processingOverlay" style="display: none;">
+                                            <div class="processing-spinner"></div>
+                                            <p class="processing-text">AI正在修复图片...</p>
+                                            <div class="processing-steps">
+                                                <span class="step" id="step1">分析图片</span>
+                                                <span class="step" id="step2">降噪处理</span>
+                                                <span class="step" id="step3">增强清晰度</span>
+                                                <span class="step" id="step4">修复瑕疵</span>
+                                            </div>
+                                        </div>
                                     </div>
                                 </div>
                             </div>
