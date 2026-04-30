@@ -8,8 +8,9 @@ const AppState = {
     currentView: 'compare',
     autoRepair: false,
     debounceTimer: null,
-    debounceDelay: 500,
-    lastParams: {}
+    debounceDelay: 800,
+    lastParams: {},
+    hasProcessed: false
 };
 
 const elements = {
@@ -42,13 +43,13 @@ const elements = {
 };
 
 const sliderConfig = {
-    repairIntensity: { defaultValue: 0.5, displayId: 'repairIntensityValue' },
-    sharpness: { defaultValue: 0.5, displayId: 'sharpnessValue' },
-    brightness: { defaultValue: 1.0, displayId: 'brightnessValue' },
-    contrast: { defaultValue: 1.0, displayId: 'contrastValue' },
-    denoise: { defaultValue: 0.3, displayId: 'denoiseValue' },
-    scratchRemoval: { defaultValue: 0, displayId: 'scratchRemovalValue' },
-    watermarkRemoval: { defaultValue: 0, displayId: 'watermarkRemovalValue' }
+    repairIntensity: { defaultValue: 0.5, displayId: 'repairIntensityValue', label: '修复强度' },
+    sharpness: { defaultValue: 0.5, displayId: 'sharpnessValue', label: '清晰度' },
+    brightness: { defaultValue: 1.0, displayId: 'brightnessValue', label: '亮度' },
+    contrast: { defaultValue: 1.0, displayId: 'contrastValue', label: '对比度' },
+    denoise: { defaultValue: 0.3, displayId: 'denoiseValue', label: '降噪程度' },
+    scratchRemoval: { defaultValue: 0, displayId: 'scratchRemovalValue', label: '划痕去除' },
+    watermarkRemoval: { defaultValue: 0, displayId: 'watermarkRemovalValue', label: '水印消除' }
 };
 
 function init() {
@@ -129,6 +130,7 @@ async function handleFileSelect(file) {
         AppState.processedImageUrl = null;
         AppState.downloadUrl = null;
         AppState.lastParams = getCurrentParams();
+        AppState.hasProcessed = false;
 
         elements.fileName.textContent = `文件名: ${file.name}`;
         elements.originalImage.src = AppState.originalImageUrl;
@@ -202,16 +204,20 @@ function setupSliderListeners() {
                 display.classList.add('param-changed');
                 setTimeout(() => display.classList.remove('param-changed'), 300);
                 
-                if (AppState.autoRepair && AppState.currentFileId) {
-                    debounceProcess();
+                if (AppState.currentFileId && !AppState.isProcessing) {
+                    if (AppState.autoRepair) {
+                        debounceProcess();
+                    }
                 }
             });
             
             slider.addEventListener('change', () => {
-                if (!AppState.autoRepair && AppState.currentFileId) {
+                if (AppState.currentFileId && !AppState.autoRepair) {
                     const currentParams = getCurrentParams();
                     if (haveParamsChanged(currentParams, AppState.lastParams)) {
-                        showToast('参数已调整，点击"开始修复"应用更改', 'info');
+                        if (AppState.hasProcessed) {
+                            showToast('参数已调整，点击"开始修复"应用新效果', 'info');
+                        }
                     }
                 }
             });
@@ -253,7 +259,11 @@ function debounceProcess() {
 }
 
 function setupButtonListeners() {
-    elements.processBtn.addEventListener('click', processImage);
+    elements.processBtn.addEventListener('click', () => {
+        if (AppState.currentFileId) {
+            processImage();
+        }
+    });
     elements.resetBtn.addEventListener('click', resetParameters);
     elements.uploadNewBtn.addEventListener('click', showUpload);
     elements.downloadBtn.addEventListener('click', downloadImage);
@@ -266,6 +276,8 @@ async function processImage() {
 
     AppState.isProcessing = true;
     AppState.lastParams = getCurrentParams();
+    AppState.hasProcessed = true;
+    
     elements.processBtn.disabled = true;
     elements.processBtn.textContent = '修复中...';
     
@@ -306,10 +318,19 @@ async function processImage() {
         elements.processingOverlay.style.display = 'none';
         elements.processedPlaceholder.classList.add('hidden');
 
-        AppState.currentView = 'compare';
-        updateView();
+        if (AppState.currentView !== 'compare') {
+            AppState.currentView = 'compare';
+            updateView();
+            
+            elements.viewButtons.forEach(btn => {
+                btn.classList.remove('active');
+                if (btn.dataset.view === 'compare') {
+                    btn.classList.add('active');
+                }
+            });
+        }
 
-        showToast('图片修复完成！', 'success');
+        showToast('图片修复完成！可拖动滑块对比效果', 'success');
 
     } catch (error) {
         elements.processingOverlay.style.display = 'none';
@@ -336,11 +357,6 @@ function setupImageErrorHandling() {
         if (img) {
             img.addEventListener('error', (e) => {
                 console.error('图片加载失败:', e.target.src);
-                showToast('图片加载失败', 'error');
-            });
-            
-            img.addEventListener('load', (e) => {
-                console.log('图片加载成功:', e.target.src);
             });
         }
     });
@@ -390,7 +406,7 @@ function updateView() {
                 elements.singleImage.src = AppState.processedImageUrl;
             } else {
                 elements.singleImage.src = AppState.originalImageUrl;
-                showToast('请先修复图片', 'error');
+                showToast('请先点击"开始修复"', 'error');
             }
             break;
     }
@@ -414,7 +430,7 @@ function showUpload() {
 
 function downloadImage() {
     if (!AppState.downloadUrl) {
-        showToast('没有可下载的图片', 'error');
+        showToast('没有可下载的图片，请先修复', 'error');
         return;
     }
 
