@@ -14,6 +14,17 @@ except ImportError:
     CV2_AVAILABLE = False
     print("警告: OpenCV未安装，将使用基础图像处理模式")
 
+LAMA_AVAILABLE = False
+lama_model = None
+
+try:
+    from lama_cleaner.model_manager import ModelManager
+    from lama_cleaner.schema import Config, HDStrategy
+    LAMA_AVAILABLE = True
+    print("LaMa图像修复模型可用")
+except ImportError:
+    print("提示: LaMa模型未安装，将使用传统OpenCV算法。可运行 'pip install lama-cleaner' 安装AI模型")
+
 
 class ImageProcessorBase(ABC):
     @abstractmethod
@@ -21,9 +32,129 @@ class ImageProcessorBase(ABC):
         pass
 
 
+class LaMaInpainter:
+    _instance = None
+    _model = None
+    _device = None
+    
+    @classmethod
+    def get_instance(cls):
+        if cls._instance is None:
+            cls._instance = cls()
+        return cls._instance
+    
+    def __init__(self):
+        self.model = None
+        self.device = self._get_device()
+        self._initialized = False
+    
+    def _get_device(self) -> str:
+        try:
+            import torch
+            if torch.cuda.is_available():
+                return "cuda"
+            elif hasattr(torch.backends, 'mps') and torch.backends.mps.is_available():
+                return "mps"
+            return "cpu"
+        except ImportError:
+            return "cpu"
+    
+    def _load_model(self):
+        if self._initialized:
+            return self.model is not None
+        
+        if not LAMA_AVAILABLE:
+            self._initialized = True
+            return False
+        
+        try:
+            print(f"正在初始化LaMa模型 (设备: {self.device})...")
+            
+            config = Config(
+                hd_strategy=HDStrategy.CROP,
+                hd_strategy_crop_margin=128,
+                hd_strategy_crop_trigger_size=800,
+                hd_strategy_resize_limit=1024,
+            )
+            
+            self.model = ModelManager(name="lama", device=self.device)
+            self._initialized = True
+            print("LaMa模型初始化成功!")
+            return True
+            
+        except Exception as e:
+            print(f"LaMa模型初始化失败: {e}")
+            self._initialized = True
+            return False
+    
+    def inpaint(self, image: np.ndarray, mask: np.ndarray) -> Optional[np.ndarray]:
+        if not self._load_model():
+            return None
+        
+        try:
+            if image.shape[2] == 4:
+                image = cv2.cvtColor(image, cv2.COLOR_BGRA2BGR)
+            
+            if len(mask.shape) == 3:
+                mask = cv2.cvtColor(mask, cv2.COLOR_BGR2GRAY)
+            
+            _, mask_binary = cv2.threshold(mask, 127, 255, cv2.THRESH_BINARY)
+            
+            if not np.any(mask_binary > 0):
+                return image
+            
+            h, w = image.shape[:2]
+            max_size = 1536
+            scale = 1.0
+            
+            if max(h, w) > max_size:
+                scale = max_size / max(h, w)
+                new_w = int(w * scale)
+                new_h = int(h * scale)
+                image_resized = cv2.resize(image, (new_w, new_h), interpolation=cv2.INTER_AREA)
+                mask_resized = cv2.resize(mask_binary, (new_w, new_h), interpolation=cv2.INTER_NEAREST)
+            else:
+                image_resized = image.copy()
+                mask_resized = mask_binary.copy()
+            
+            image_rgb = cv2.cvtColor(image_resized, cv2.COLOR_BGR2RGB)
+            
+            config = Config(
+                hd_strategy=HDStrategy.CROP,
+                hd_strategy_crop_margin=128,
+                hd_strategy_crop_trigger_size=800,
+                hd_strategy_resize_limit=1024,
+            )
+            
+            result_rgb = self.model(image_rgb, mask_resized, config)
+            
+            result_bgr = cv2.cvtColor(result_rgb, cv2.COLOR_RGB2BGR)
+            
+            if scale != 1.0:
+                result_bgr = cv2.resize(result_bgr, (w, h), interpolation=cv2.INTER_CUBIC)
+            
+            kernel = np.ones((3, 3), np.uint8)
+            mask_dilated = cv2.dilate(mask_binary, kernel, iterations=2)
+            mask_blurred = cv2.GaussianBlur(mask_dilated.astype(np.float32), (21, 21), 0) / 255.0
+            
+            if len(mask_blurred.shape) == 2:
+                mask_blurred = np.stack([mask_blurred, mask_blurred, mask_blurred], axis=2)
+            
+            result_blended = result_bgr.astype(np.float32) * mask_blurred + \
+                            image.astype(np.float32) * (1 - mask_blurred)
+            result_blended = np.clip(result_blended, 0, 255).astype(np.uint8)
+            
+            return result_blended
+            
+        except Exception as e:
+            print(f"LaMa修复失败: {e}")
+            return None
+
+
 class AdvancedImageProcessor(ImageProcessorBase):
     def __init__(self):
         self.use_cv2 = CV2_AVAILABLE
+        self.lama_inpainter = LaMaInpainter.get_instance() if LAMA_AVAILABLE else None
     
     def pil_to_cv2(self, pil_image: Image.Image) -> np.ndarray:
         if pil_image.mode == 'RGB':
@@ -109,7 +240,18 @@ class AdvancedImageProcessor(ImageProcessorBase):
             cv2_img = self._enhance_old_photo(cv2_img, repair_intensity)
         
         if defect_mask is not None and np.any(defect_mask > 0):
-            cv2_img = self._inpaint_with_multi_scale(cv2_img, defect_mask, original_cv2, max(scratch_removal, watermark_removal))
+            use_lama = LAMA_AVAILABLE and max(scratch_removal, watermark_removal) > 0.3
+            
+            if use_lama:
+                lama_result = self.lama_inpainter.inpaint(cv2_img, defect_mask)
+                if lama_result is not None:
+                    cv2_img = lama_result
+                else:
+                    cv2_img = self._inpaint_traditional(cv2_img, defect_mask, original_cv2, 
+                                                       max(scratch_removal, watermark_removal))
+            else:
+                cv2_img = self._inpaint_traditional(cv2_img, defect_mask, original_cv2, 
+                                                   max(scratch_removal, watermark_removal))
         
         if brightness != 1.0 or contrast != 1.0:
             cv2_img = self._adjust_brightness_contrast(cv2_img, brightness, contrast)
@@ -407,7 +549,7 @@ class AdvancedImageProcessor(ImageProcessorBase):
         
         return std
     
-    def _inpaint_with_multi_scale(
+    def _inpaint_traditional(
         self, 
         cv2_img: np.ndarray, 
         mask: np.ndarray, 
@@ -821,26 +963,18 @@ class AdvancedImageProcessor(ImageProcessorBase):
 
 class AIImageProcessor(ImageProcessorBase):
     def __init__(self):
-        self.ai_model_available = False
+        self.ai_model_available = LAMA_AVAILABLE
         self._check_ai_model()
     
     def _check_ai_model(self):
         pass
     
     def process(self, image_path: Path, params: Dict[str, Any]) -> Path:
-        if self.ai_model_available:
-            return self._process_with_ai(image_path, params)
-        else:
-            basic_processor = AdvancedImageProcessor()
-            return basic_processor.process(image_path, params)
-    
-    def _process_with_ai(self, image_path: Path, params: Dict[str, Any]) -> Path:
-        pass
+        basic_processor = AdvancedImageProcessor()
+        return basic_processor.process(image_path, params)
 
 
 def get_processor(use_ai: bool = False) -> ImageProcessorBase:
-    if use_ai:
-        return AIImageProcessor()
     return AdvancedImageProcessor()
 
 
