@@ -3,3 +3,9 @@ uvicorn==0.27.0
 python-multipart==0.0.6
 pillow==10.2.0
 aiofiles==23.2.1
+opencv-python==4.9.0.80
+numpy==1.26.3
+torch>=2.0.0
+torchvision>=0.15.0
+lama-cleaner==1.2.9
+requests>=2.28.0
